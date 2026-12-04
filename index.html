@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-EKsqs914KlkB1Z/gcBH/+ElFvqxf4yqjP7cUFRhU1DM='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-yiTXGKj1bCiIjhrtrO3e5yuAwRZIeSiZSgqwD6mi5xw='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com; form-action 'none'; base-uri 'none'">
 <title>Work Prompt</title>
 <style>
 :root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
@@ -123,6 +123,30 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
     return received.length === original.length && received.every((byte, index) => byte === original[index]);
   }
 
+  async function uploadRejection(response) {
+    const status = response.status;
+    const requestId = response.headers.get('x-github-request-id');
+    const reference = requestId && /^[A-Za-z0-9:]{5,100}$/.test(requestId) ? ' Riferimento GitHub ' + requestId + '.' : '';
+    const kind = response.headers.get('content-type') ?? '';
+    const data = kind.includes('application/json') ? await response.json().catch(() => null) : null;
+    const detail = typeof data?.message === 'string' ? data.message : '';
+    let message;
+    if (status === 401 && data) {
+      message = 'GitHub ha rifiutato la credenziale';
+    } else if (status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(detail))) {
+      message = 'Limite di richieste a GitHub raggiunto';
+    } else if (status === 403 && data) {
+      message = 'GitHub ha rifiutato la scrittura nel repository';
+    } else if (status === 404 && data) {
+      message = 'Il repository non è accessibile con questa richiesta';
+    } else if (status === 413) {
+      message = 'Il server ha rifiutato la dimensione del file';
+    } else {
+      message = data ? 'GitHub non ha accettato il caricamento' : 'Il server ha respinto il caricamento';
+    }
+    return message + ' (HTTP ' + status + ').' + reference;
+  }
+
   uploadForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (!uploadToken || uploadSubmit.disabled) return;
@@ -158,13 +182,13 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
         uploadStatus.textContent = 'Allegato caricato. Riferimento: ' + path;
         pendingUpload = null;
         uploadFile.value = '';
-      } else if ([401, 403, 404].includes(response.status)) {
-        uploadStatus.textContent = 'Autorizzazione GitHub non disponibile o scaduta.';
       } else {
-        uploadStatus.textContent = 'Caricamento non riuscito. Puoi riprovare con lo stesso file.';
+        uploadStatus.textContent = await uploadRejection(response);
       }
-    } catch {
-      uploadStatus.textContent = 'Caricamento non confermato. Riprova con lo stesso file.';
+    } catch (error) {
+      uploadStatus.textContent = error.name === 'TimeoutError'
+        ? 'Tempo di attesa esaurito. Riprova con lo stesso file.'
+        : 'Nessuna risposta API leggibile. Riprova con lo stesso file.';
     } finally {
       uploadSubmit.disabled = false;
       uploadFile.disabled = false;

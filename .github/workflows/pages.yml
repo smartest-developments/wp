@@ -1,0 +1,65 @@
+name: Publish Work Prompt
+on:
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - publish.txt
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: work-prompt-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare the encrypted archive
+        run: |
+          mkdir -p public
+          cp index.html public/index.html
+          curl --fail --silent --show-error --retry 4 --max-time 20 \
+            --user-agent WorkPromptPublisher/1.0 \
+            https://work-prompt-pages.red-shadow-785a.workers.dev/archive.json \
+            --output public/archive.json
+          python3 - <<'PY'
+          import base64
+          import json
+          from pathlib import Path
+          p = Path("public/archive.json")
+          if p.stat().st_size > 700_000:
+              raise SystemExit("Snapshot size exceeded")
+          data = json.loads(p.read_bytes())
+          if set(data) != {"version", "iterations", "salt", "iv", "ciphertext"}:
+              raise SystemExit("Unexpected snapshot fields")
+          if data["version"] != 2 or data["iterations"] != 100000:
+              raise SystemExit("Unexpected snapshot format")
+          if len(base64.b64decode(data["salt"], validate=True)) != 16:
+              raise SystemExit("Invalid salt")
+          if len(base64.b64decode(data["iv"], validate=True)) != 12:
+              raise SystemExit("Invalid IV")
+          if len(base64.b64decode(data["ciphertext"], validate=True)) < 18:
+              raise SystemExit("Invalid ciphertext")
+          PY
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

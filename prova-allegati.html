@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-2kqk3hlkwQXho5e/2S8BXGr1Nu4P4cNDt2mo2DehW7A='; style-src 'unsafe-inline'; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
+<title>Work Prompt · Prova allegato</title>
+<style>
+:root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
+main { max-width: 40rem; margin: min(11vh, 5rem) auto 0; padding: 0 1.25rem; }
+label { display: block; margin: 1rem 0 .5rem; font-weight: 600; }
+button { font: inherit; display: block; margin-top: 1rem; padding: .45rem .7rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Prova allegato</h1>
+  <p>Usa solo il file fittizio fornito da Codex per questa prova.</p>
+  <form id="test-upload">
+    <input id="test-credential" type="hidden" autocomplete="off">
+    <label for="attachment">Allegato di prova</label>
+    <input id="attachment" type="file" accept=".txt,text/plain" required>
+    <button id="send" type="submit">Carica allegato</button>
+  </form>
+  <p id="status" role="status"></p>
+</main>
+<script>(() => {
+  const form = document.getElementById('test-upload');
+  const input = document.getElementById('attachment');
+  const credential = document.getElementById('test-credential');
+  const submit = document.getElementById('send');
+  const status = document.getElementById('status');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const file = input.files[0];
+    const token = credential.value;
+    if (!token) {
+      status.textContent = 'La prova si avvia da Codex con una credenziale temporanea.';
+      return;
+    }
+    if (!file || file.size === 0 || file.size > 65536 || !/^prova-caricamento-[0-9]+-[0-9]+\.txt$/.test(file.name)) {
+      status.textContent = 'Seleziona il file di prova TXT.';
+      return;
+    }
+    submit.disabled = true;
+    status.textContent = '';
+    credential.value = '';
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (let start = 0; start < bytes.length; start += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
+      }
+      const response = await fetch(
+        'https://api.github.com/repos/smartest-developments/work-prompt/contents/allegati/prova/' + encodeURIComponent(file.name),
+        {
+          method: 'PUT',
+          credentials: 'omit',
+          redirect: 'error',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            Authorization: 'Bearer ' + token,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ message: 'Salva un allegato fittizio di Work Prompt', content: btoa(binary) })
+        }
+      );
+      if (response.status !== 201) throw Error('HTTP ' + response.status);
+      status.textContent = 'Allegato di prova salvato.';
+    } catch (error) {
+      status.textContent = 'Caricamento non riuscito' + (/^HTTP [0-9]{3}$/.test(error.message) ? ' (' + error.message + ').' : '.');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>

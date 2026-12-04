@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - index.html
+      - prova-allegati.html
       - publish.txt
       - .github/workflows/pages.yml
   workflow_dispatch:
@@ -23,7 +24,7 @@ jobs:
       - name: Prepare the encrypted archive
         run: |
           mkdir -p public
-          cp index.html public/index.html
+          cp index.html prova-allegati.html public/
           curl --fail --silent --show-error --retry 4 --max-time 20 \
             --user-agent WorkPromptPublisher/1.0 \
             https://work-prompt-pages.red-shadow-785a.workers.dev/archive.json \

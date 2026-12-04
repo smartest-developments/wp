@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-nUHtmFLQNQzVyFW4Xr86HvizmCmBgsDOuX3filuo6C4='; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+<title>Work Prompt</title>
+<style>
+:root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
+main { max-width: 64rem; margin: min(8vh, 4rem) auto 0; padding: 0 1.25rem; }
+h1, h2, h3 { line-height: 1.2; }
+label { display: block; font-weight: 600; margin-bottom: .4rem; }
+input, button, select { font: inherit; padding: .4rem .65rem; }
+input { width: min(100%, 20rem); box-sizing: border-box; margin: 0 .35rem .5rem 0; }
+button { cursor: pointer; }
+button + button { margin-left: .4rem; }
+#archive:not([hidden]) { display: grid; grid-template-columns: minmax(13rem, 1fr) minmax(0, 2.5fr); gap: 1.4rem; }
+nav, article { min-width: 0; }
+nav ul { list-style: none; padding: 0; margin: .55rem 0 1rem; }
+nav li + li { margin-top: .35rem; }
+nav button { text-align: left; overflow-wrap: anywhere; width: 100%; }
+nav button[aria-pressed="true"] { font-weight: 700; }
+
+pre:has(code:empty) { display: none; }
+nav h3 { font-size: .95rem; margin: 1rem 0 .35rem; }
+pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 38rem) { #archive:not([hidden]) { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Work Prompt</h1>
+  <form id="unlock-form">
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="off" required maxlength="256">
+    <button id="unlock" type="submit">Sblocca</button>
+  </form>
+  <section id="archive" hidden>
+    <nav aria-label="Piani per progetto e data">
+      <label for="project">Progetto</label>
+      <select id="project"></select>
+      <div id="plan-list"></div>
+    </nav>
+    <article>
+      <h2 id="plan-title"></h2>
+      <pre><code id="plan-body"></code></pre>
+      <button id="copy" type="button">Copia piano</button>
+      <button id="lock" type="button">Blocca</button>
+    </article>
+  </section>
+  <p id="status" role="status"></p>
+</main>
+<script>(() => {
+  const form = document.getElementById('unlock-form');
+  const password = document.getElementById('password');
+  const unlock = document.getElementById('unlock');
+  const archive = document.getElementById('archive');
+  const project = document.getElementById('project');
+  const list = document.getElementById('plan-list');
+  const title = document.getElementById('plan-title');
+  const body = document.getElementById('plan-body');
+  const status = document.getElementById('status');
+  const copy = document.getElementById('copy');
+  const decode = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
+  const dateFormat = new Intl.DateTimeFormat('it-IT', { dateStyle: 'long', timeZone: 'UTC' });
+  let plans = [];
+
+  function showPlan(id) {
+    const plan = plans.find(entry => entry.id === id);
+    if (!plan) return;
+    title.textContent = plan.title;
+    body.textContent = plan.body;
+    for (const button of list.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', button.dataset.planId === id ? 'true' : 'false');
+    }
+    status.textContent = '';
+  }
+
+  function showProject() {
+    const matching = plans.filter(plan => plan.project === project.value);
+    list.replaceChildren();
+    let previousDay;
+    let items;
+    for (const plan of matching) {
+      if (plan.day !== previousDay) {
+        const date = document.createElement('h3');
+        date.textContent = dateFormat.format(new Date(plan.day + 'T00:00:00Z'));
+        items = document.createElement('ul');
+        list.append(date, items);
+        previousDay = plan.day;
+      }
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.planId = plan.id;
+      button.textContent = plan.title;
+      button.addEventListener('click', () => showPlan(plan.id));
+      item.append(button);
+      items.append(item);
+    }
+    copy.hidden = matching.length === 0;
+    project.disabled = matching.length === 0;
+    if (matching.length) {
+      showPlan(matching[0].id);
+    } else {
+      title.textContent = 'Nessun piano salvato';
+      body.textContent = '';
+    }
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    unlock.disabled = true;
+    status.textContent = '';
+    try {
+      const response = await fetch('./archive.json', { cache: 'no-store' });
+      if (!response.ok) throw Error('Archive unavailable');
+      const payload = await response.json();
+      if (payload.version !== 2) throw Error('Archive unavailable');
+      const base = await crypto.subtle.importKey(
+        'raw', new TextEncoder().encode(password.value), 'PBKDF2', false, ['deriveKey']
+      );
+      const key = await crypto.subtle.deriveKey(
+        { name: 'PBKDF2', hash: 'SHA-256', salt: decode(payload.salt), iterations: payload.iterations },
+        base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
+      );
+      const bytes = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: decode(payload.iv) }, key, decode(payload.ciphertext)
+      );
+      plans = JSON.parse(new TextDecoder().decode(bytes));
+      const projects = [...new Set(plans.map(plan => plan.project))].sort((a, b) => a.localeCompare(b, 'it'));
+      project.replaceChildren(...projects.map(name => new Option(name, name)));
+      showProject();
+      password.value = '';
+      form.hidden = true;
+      archive.hidden = false;
+      (project.disabled ? document.getElementById('lock') : project).focus();
+    } catch (error) {
+      status.textContent = error.name === 'OperationError' ? 'Password non valida.' : 'Archivio temporaneamente indisponibile.';
+      password.focus();
+      password.select();
+    } finally {
+      unlock.disabled = false;
+    }
+  });
+
+  project.addEventListener('change', showProject);
+
+  document.getElementById('copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(body.textContent);
+      status.textContent = 'Testo copiato.';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      status.textContent = 'Testo selezionato. Usa la scorciatoia di copia.';
+    }
+  });
+
+  document.getElementById('lock').addEventListener('click', () => {
+    archive.hidden = true;
+    plans = [];
+    project.replaceChildren();
+    list.replaceChildren();
+    title.textContent = '';
+    body.textContent = '';
+    status.textContent = '';
+    form.hidden = false;
+    password.focus();
+  });
+})();
+</script>
+</body>
+</html>

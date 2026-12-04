@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-YGY6yYl6MeT77awTg1tOTD9RGFO7He2wvsvsjCRKTuE='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-nUHtmFLQNQzVyFW4Xr86HvizmCmBgsDOuX3filuo6C4='; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'">
 <title>Work Prompt</title>
 <style>
 :root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
@@ -45,24 +45,11 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
     <article>
       <h2 id="plan-title"></h2>
       <pre><code id="plan-body"></code></pre>
-      <button id="copy" type="button">Copia piano</button>
+      <button id="copy" type="button">Copia prompt</button>
       <button id="lock" type="button">Blocca</button>
     </article>
   </section>
   <p id="status" role="status"></p>
-  <section id="attachments" hidden>
-    <h2>Allegati</h2>
-    <p id="upload-notice">Caricamento in attesa di attivazione.</p>
-    <form id="upload-form" hidden>
-      <label for="upload-project">Progetto dell’allegato</label>
-      <input id="upload-project" list="upload-projects" required maxlength="120">
-      <datalist id="upload-projects"></datalist>
-      <label for="upload-file">Scegli un allegato</label>
-      <input id="upload-file" type="file" required>
-      <div><button id="upload-submit" type="submit">Carica allegato</button></div>
-    </form>
-    <p id="upload-status" role="status"></p>
-  </section>
 </main>
 <script>(() => {
   const form = document.getElementById('unlock-form');
@@ -78,150 +65,6 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
   const decode = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
   const dateFormat = new Intl.DateTimeFormat('it-IT', { dateStyle: 'long', timeZone: 'UTC' });
   let plans = [];
-  let uploadToken = null;
-  let pendingUpload = null;
-  const attachmentPanel = document.getElementById('attachments');
-  const uploadForm = document.getElementById('upload-form');
-  const uploadProject = document.getElementById('upload-project');
-  const uploadFile = document.getElementById('upload-file');
-  const uploadSubmit = document.getElementById('upload-submit');
-  const uploadStatus = document.getElementById('upload-status');
-  const uploadNotice = document.getElementById('upload-notice');
-  const uploadProjects = document.getElementById('upload-projects');
-  const lock = document.getElementById('lock');
-  const fileLimit = 10 * 1024 * 1024;
-  const gitHubContents = 'https://api.github.com/repos/smartest-developments/work-prompt/contents/';
-  const zurichDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit' });
-
-  function urlSlug(value) {
-    return value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 70).replace(/-+$/, '');
-  }
-
-  function attachmentName(name) {
-    const dot = name.lastIndexOf('.');
-    const extension = dot > 0 ? urlSlug(name.slice(dot + 1)).slice(0, 12) : '';
-    const stem = urlSlug(extension ? name.slice(0, dot) : name) || 'allegato';
-    return extension ? stem + '.' + extension : stem;
-  }
-
-  function encodeBytes(bytes) {
-    const parts = [];
-    for (let offset = 0; offset < bytes.length; offset += 8192) {
-      parts.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
-    }
-    return btoa(parts.join(''));
-  }
-
-  async function matchingUpload(url, authorization, original) {
-    const existing = await fetch(url, {
-      headers: { Authorization: authorization, Accept: 'application/vnd.github.raw+json' },
-      cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000)
-    });
-    if (!existing.ok) return false;
-    const received = new Uint8Array(await existing.arrayBuffer());
-    return received.length === original.length && received.every((byte, index) => byte === original[index]);
-  }
-
-  function safeGitHubDetail(detail, authorization) {
-    const token = authorization.slice('Bearer '.length);
-    const withoutToken = token ? detail.replaceAll(token, '[credenziale rimossa]') : detail;
-    return withoutToken.replace(/(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]+/g, '[credenziale rimossa]')
-      .replace(/https?:\/\/[^\s)]+/g, '[link omesso]')
-      .replace(/\s+/g, ' ').trim().slice(0, 360);
-  }
-
-  async function readAccessStatus(authorization) {
-    try {
-      const response = await fetch(gitHubContents.replace(/\/contents\/$/, ''), {
-        headers: { Authorization: authorization, Accept: 'application/vnd.github+json' },
-        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5000)
-      });
-      if (response.ok) {
-        const repo = await response.json();
-        if (repo.private === true) return ' Lettura del repository privato riuscita (HTTP ' + response.status + ').';
-      }
-      return ' Lettura del repository privato: HTTP ' + response.status + '.';
-    } catch {
-      return ' Lettura del repository privato: nessuna risposta.';
-    }
-  }
-
-  async function uploadRejection(response, authorization) {
-    const status = response.status;
-    const requestId = response.headers.get('x-github-request-id');
-    const reference = requestId && /^[A-Za-z0-9:]{5,100}$/.test(requestId) ? ' Riferimento GitHub ' + requestId + '.' : '';
-    const kind = response.headers.get('content-type') ?? '';
-    const data = kind.includes('application/json') ? await response.json().catch(() => null) : null;
-    const detail = typeof data?.message === 'string' ? data.message : '';
-    let message;
-    if (status === 401 && data) {
-      message = 'GitHub ha rifiutato la credenziale';
-    } else if (status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(detail))) {
-      message = 'Limite di richieste a GitHub raggiunto';
-    } else if (status === 403 && data) {
-      message = 'GitHub ha rifiutato la scrittura nel repository';
-    } else if (status === 404 && data) {
-      message = 'Il repository non è accessibile con questa richiesta';
-    } else if (status === 413) {
-      message = 'Il server ha rifiutato la dimensione del file';
-    } else {
-      message = data ? 'GitHub non ha accettato il caricamento' : 'Il server ha respinto il caricamento';
-    }
-    const detailSuffix = status === 403 && detail ? ' Motivo API: ' + safeGitHubDetail(detail, authorization) : '';
-    const read = status === 403 ? await readAccessStatus(authorization) : '';
-    return message + ' (HTTP ' + status + ').' + detailSuffix + read + reference;
-  }
-
-  uploadForm.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!uploadToken || uploadSubmit.disabled) return;
-    const file = uploadFile.files[0];
-    const slug = urlSlug(uploadProject.value);
-    if (!slug || !file || file.size < 1 || file.size > fileLimit) {
-      uploadStatus.textContent = 'Indica un progetto e scegli un file da massimo 10 MB.';
-      return;
-    }
-    if (!pendingUpload || pendingUpload.file !== file || pendingUpload.slug !== slug) {
-      const date = zurichDate.format(new Date());
-      const name = crypto.randomUUID() + '-' + attachmentName(file.name);
-      pendingUpload = { file, slug, path: ['allegati', slug, date, name].join('/') };
-    }
-    const path = pendingUpload.path;
-    const url = gitHubContents + path.split('/').map(encodeURIComponent).join('/');
-    const authorization = 'Bearer ' + uploadToken;
-    uploadSubmit.disabled = true;
-    uploadFile.disabled = true;
-    uploadProject.disabled = true;
-    lock.disabled = true;
-    uploadStatus.textContent = 'Caricamento in corso…';
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const response = await fetch(url, {
-        method: 'PUT', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(45000),
-        headers: { Authorization: authorization, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: 'Aggiungi un allegato Work Prompt', content: encodeBytes(bytes) })
-      });
-      const saved = response.status === 201 ||
-        ((response.status === 409 || response.status === 422) && await matchingUpload(url, authorization, bytes));
-      if (saved) {
-        uploadStatus.textContent = 'Allegato caricato. Riferimento: ' + path;
-        pendingUpload = null;
-        uploadFile.value = '';
-      } else {
-        uploadStatus.textContent = await uploadRejection(response, authorization);
-      }
-    } catch (error) {
-      uploadStatus.textContent = error.name === 'TimeoutError'
-        ? 'Tempo di attesa esaurito. Riprova con lo stesso file.'
-        : 'Nessuna risposta API leggibile. Riprova con lo stesso file.';
-    } finally {
-      uploadSubmit.disabled = false;
-      uploadFile.disabled = false;
-      uploadProject.disabled = false;
-      lock.disabled = false;
-    }
-  });
 
   function showPlan(id) {
     const plan = plans.find(entry => entry.id === id);
@@ -285,16 +128,9 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
       const bytes = await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: decode(payload.iv) }, key, decode(payload.ciphertext)
       );
-      const snapshot = JSON.parse(new TextDecoder().decode(bytes));
-      plans = Array.isArray(snapshot) ? snapshot : snapshot.plans;
-      uploadToken = Array.isArray(snapshot) || typeof snapshot.uploadToken !== 'string' ? null : snapshot.uploadToken;
+      plans = JSON.parse(new TextDecoder().decode(bytes));
       const projects = [...new Set(plans.map(plan => plan.project))].sort((a, b) => a.localeCompare(b, 'it'));
       project.replaceChildren(...projects.map(name => new Option(name, name)));
-      uploadProjects.replaceChildren(...projects.map(name => new Option(name)));
-      uploadProject.value = project.value;
-      uploadForm.hidden = !uploadToken;
-      uploadNotice.hidden = !!uploadToken;
-      attachmentPanel.hidden = false;
       showProject();
       password.value = '';
       form.hidden = true;
@@ -309,10 +145,7 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
     }
   });
 
-  project.addEventListener('change', () => {
-    uploadProject.value = project.value;
-    showProject();
-  });
+  project.addEventListener('change', showProject);
 
   document.getElementById('copy').addEventListener('click', async () => {
     try {
@@ -330,12 +163,6 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
 
   document.getElementById('lock').addEventListener('click', () => {
     archive.hidden = true;
-    uploadToken = null;
-    pendingUpload = null;
-    attachmentPanel.hidden = true;
-    uploadForm.reset();
-    uploadProjects.replaceChildren();
-    uploadStatus.textContent = '';
     plans = [];
     project.replaceChildren();
     list.replaceChildren();

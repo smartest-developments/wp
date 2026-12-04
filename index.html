@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-yiTXGKj1bCiIjhrtrO3e5yuAwRZIeSiZSgqwD6mi5xw='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-YGY6yYl6MeT77awTg1tOTD9RGFO7He2wvsvsjCRKTuE='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com; form-action 'none'; base-uri 'none'">
 <title>Work Prompt</title>
 <style>
 :root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
@@ -123,7 +123,31 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
     return received.length === original.length && received.every((byte, index) => byte === original[index]);
   }
 
-  async function uploadRejection(response) {
+  function safeGitHubDetail(detail, authorization) {
+    const token = authorization.slice('Bearer '.length);
+    const withoutToken = token ? detail.replaceAll(token, '[credenziale rimossa]') : detail;
+    return withoutToken.replace(/(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]+/g, '[credenziale rimossa]')
+      .replace(/https?:\/\/[^\s)]+/g, '[link omesso]')
+      .replace(/\s+/g, ' ').trim().slice(0, 360);
+  }
+
+  async function readAccessStatus(authorization) {
+    try {
+      const response = await fetch(gitHubContents.replace(/\/contents\/$/, ''), {
+        headers: { Authorization: authorization, Accept: 'application/vnd.github+json' },
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5000)
+      });
+      if (response.ok) {
+        const repo = await response.json();
+        if (repo.private === true) return ' Lettura del repository privato riuscita (HTTP ' + response.status + ').';
+      }
+      return ' Lettura del repository privato: HTTP ' + response.status + '.';
+    } catch {
+      return ' Lettura del repository privato: nessuna risposta.';
+    }
+  }
+
+  async function uploadRejection(response, authorization) {
     const status = response.status;
     const requestId = response.headers.get('x-github-request-id');
     const reference = requestId && /^[A-Za-z0-9:]{5,100}$/.test(requestId) ? ' Riferimento GitHub ' + requestId + '.' : '';
@@ -144,7 +168,9 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
     } else {
       message = data ? 'GitHub non ha accettato il caricamento' : 'Il server ha respinto il caricamento';
     }
-    return message + ' (HTTP ' + status + ').' + reference;
+    const detailSuffix = status === 403 && detail ? ' Motivo API: ' + safeGitHubDetail(detail, authorization) : '';
+    const read = status === 403 ? await readAccessStatus(authorization) : '';
+    return message + ' (HTTP ' + status + ').' + detailSuffix + read + reference;
   }
 
   uploadForm.addEventListener('submit', async event => {
@@ -183,7 +209,7 @@ pre { padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; white-spa
         pendingUpload = null;
         uploadFile.value = '';
       } else {
-        uploadStatus.textContent = await uploadRejection(response);
+        uploadStatus.textContent = await uploadRejection(response, authorization);
       }
     } catch (error) {
       uploadStatus.textContent = error.name === 'TimeoutError'
